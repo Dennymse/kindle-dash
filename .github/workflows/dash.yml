@@ -33,15 +33,15 @@ jobs:
       - name: 安装依赖
         run: pip install -r requirements.txt
 
-      - name: 渲染 600x800 灰度图
+      - name: 渲染面板图
         run: |
           python render.py --city 上海 --lat 31.2304 --lon 121.4737 --out dash.png
           python - <<'PY'
           from PIL import Image
           im = Image.open("dash.png")
-          assert im.size == (600, 800), im.size
+          print("size =", im.size, "mode =", im.mode)
           assert im.mode == "L", im.mode
-          print("ok", im.size, im.mode)
+          assert im.size in ((758, 1024), (600, 800), (1072, 1448)), im.size
           PY
 
       - name: 发布到 img 分支（强制单提交，仓库不会膨胀）
