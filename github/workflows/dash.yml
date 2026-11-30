@@ -1,0 +1,48 @@
+yaml
+
+name: render-dash
+# 每 30 分钟渲染一次；UTC 时间，整点和半点触发（GitHub 可能延迟几分钟，正常）
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: render-dash
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Shanghai          # 关键：不设的话 runner 是 UTC，日期和时间会错 8 小时
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装中文字体（runner 默认没有）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+      - name: 安装依赖
+        run: pip install -r requirements.txt
+      - name: 渲染 600x800 灰度图
+        run: |
+          python render.py --city 上海 --lat 31.2304 --lon 121.4737 --out dash.png
+          python - <<'PY'
+          from PIL import Image
+          im = Image.open("dash.png")
+          assert im.size == (600, 800), im.size
+          assert im.mode == "L", im.mode
+          print("ok", im.size, im.mode)
+          PY
+      - name: 发布到 img 分支（强制单提交，仓库不会膨胀）
+        run: |
+          set -e
+          git config user.name  "kindle-dash-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout --orphan img-new
+          git add -f dash.png
+          git commit -m "dash: $(date -u +%FT%TZ)"
+          git push -f origin img-new:img
