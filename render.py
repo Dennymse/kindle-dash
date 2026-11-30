@@ -17,6 +17,7 @@ Kindle 信息屏渲染器（默认 758x1024，8bit 灰度 PNG，适配 Paperwhit
 
 import argparse
 import json
+import math
 import time
 import urllib.parse
 import urllib.request
@@ -151,7 +152,7 @@ def get_weather(lat, lon, timeout=8):
                    "weather_code,wind_speed_10m",
         "daily": "weather_code,temperature_2m_max,temperature_2m_min",
         "timezone": "Asia/Shanghai",
-        "forecast_days": "4",
+        "forecast_days": "6",
     }
     url = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(q)
     try:
@@ -162,7 +163,8 @@ def get_weather(lat, lon, timeout=8):
         for i in range(len(daily["time"])):
             d = datetime.strptime(daily["time"][i], "%Y-%m-%d")
             days.append({
-                "label": "今天" if i == 0 else ("明天" if i == 1 else WEEK[d.weekday()]),
+                "label": "今天" if i == 0 else ("明天" if i == 1 else ("后天" if i == 2 else WEEK[d.weekday()])),
+                "code": daily["weather_code"][i],
                 "text": WMO.get(daily["weather_code"][i], "—"),
                 "tmin": round(daily["temperature_2m_min"][i]),
                 "tmax": round(daily["temperature_2m_max"][i]),
@@ -225,6 +227,76 @@ def draw_label(draw, x, y, ch, f, h_px):
     return w + pad_x * 2
 
 
+# --------------------------------------------------------------------------
+# 简笔天气图标（灰度线稿，按 size 等比缩放）
+# --------------------------------------------------------------------------
+def draw_weather_icon(d, x, y, size, code, lw):
+    """实心剪影风格，小尺寸也清楚。"""
+    scale = size / 100.0
+
+    def P(v):
+        return max(1, int(v * scale))
+
+    code = int(code or 0)
+    cx, cy = x + size // 2, y + size // 2
+
+    def sun(px, py, r):
+        d.ellipse([px - r, py - r, px + r, py + r], outline=0, width=lw)
+        for i in range(8):
+            a = math.pi * 2 * i / 8
+            d.line([px + int((r + P(4)) * math.cos(a)), py + int((r + P(4)) * math.sin(a)),
+                    px + int((r + P(13)) * math.cos(a)), py + int((r + P(13)) * math.sin(a))],
+                   fill=0, width=lw)
+
+    def cloud(px, py, sc=1.0):
+        r = int(P(18) * sc)
+        d.ellipse([px - 2 * r, py - int(0.9 * r), px, py + r], fill=0)
+        d.ellipse([px - int(1.05 * r), py - int(1.55 * r), px + int(1.05 * r), py + int(0.75 * r)], fill=0)
+        d.ellipse([px, py - int(0.9 * r), px + 2 * r, py + r], fill=0)
+        d.rectangle([px - 2 * r, py, px + 2 * r, py + r], fill=0)
+        return r
+
+    def rain(px, py, sc=1.0, slant=0):
+        r = cloud(px, py, sc)
+        for i in range(3):
+            bx = px - r + i * r
+            d.line([bx, py + r + P(4), bx - P(5) * slant, py + r + P(15)], fill=0, width=lw)
+
+    def snow(px, py, sc=1.0):
+        r = cloud(px, py, sc)
+        for i in range(3):
+            bx = px - r + i * r
+            by = py + r + P(10)
+            k = P(4)
+            d.line([bx - k, by, bx + k, by], fill=0, width=lw)
+            d.line([bx, by - k, bx, by + k], fill=0, width=lw)
+            d.line([bx - k, by - k, bx + k, by + k], fill=0, width=lw)
+            d.line([bx - k, by + k, bx + k, by - k], fill=0, width=lw)
+
+    if code == 0:
+        sun(cx, cy, P(21))
+    elif code in (1, 2):
+        sun(cx + P(11), cy - P(12), P(14))
+        cloud(cx - P(3), cy + P(9), 0.95)
+    elif code == 3:
+        cloud(cx, cy - P(5), 1.0)
+    elif code in (45, 48):
+        cloud(cx, cy - P(10), 1.0)
+        d.line([x + P(8), cy + P(22), x + size - P(8), cy + P(22)], fill=0, width=lw)
+        d.line([x + P(18), cy + P(32), x + size - P(18), cy + P(32)], fill=0, width=lw)
+    elif code in (71, 73, 75, 77, 85, 86):
+        snow(cx, cy - P(8), 1.0)
+    elif code in (95, 96, 99):
+        r = cloud(cx, cy - P(10), 1.0)
+        bx, by = cx, cy + P(12)
+        d.line([bx, by, bx - P(7), by + P(10), bx + P(1), by + P(10), bx - P(6), by + P(22)],
+               fill=0, width=lw, joint="curve")
+    elif code in (51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82):
+        rain(cx, cy - P(8), 1.0, 0 if code in (51, 53, 55, 61, 63, 65) else 1)
+    else:
+        cloud(cx, cy - P(5), 1.0)
+
+
 def render(dt, city, weather, alm, out_path, w=W, h=H):
     S = w / BASE_W
     SY = h / BASE_H
@@ -271,15 +343,15 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
         d.text((M, y), " · ".join(tags), font=F(22), fill=0)
         y += Y(34)
 
-    y = max(y + Y(10), Y(262))
+    y = max(y + Y(8), Y(246))
     d.line([M, y, w - M, y], fill=0, width=max(1, int(2 * S)))
     y += Y(18)
 
     # ---------- 宜 ----------
-    f_lab, f_txt = F(30, True), F(24)
+    f_lab, f_txt = F(28, True), F(22)
     lab_h = int(30 * S)
     lw = draw_label(d, M, y, "宜", f_lab, lab_h)
-    lines = wrap_items(d, alm["yi"], f_txt, w - M * 2 - lw - X(14), 3) if alm["yi"] else ["—"]
+    lines = wrap_items(d, alm["yi"], f_txt, w - M * 2 - lw - X(14), 2) if alm["yi"] else ["—"]
     ty = y + Y(2)
     for ln in lines:
         d.text((M + lw + X(14), ty), ln, font=f_txt, fill=0)
@@ -300,25 +372,27 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
 
     # ---------- 天气 ----------
     if weather.get("ok"):
-        f_temp = F(74, True)
+        f_temp = F(70, True)
         t = f"{weather['temp']}°"
-        d.text((M - X(4), y - Y(10)), t, font=f_temp, fill=0)
+        d.text((M - X(4), y - Y(12)), t, font=f_temp, fill=0)
         tw, _ = text_w(d, t, f_temp)
-        d.text((M + tw + X(10), y + Y(6)), weather["text"], font=F(32, True), fill=0)
-        d.text((M + tw + X(12), y + Y(52)),
+        d.text((M + tw + X(8), y), weather["text"], font=F(30, True), fill=0)
+        d.text((M + tw + X(10), y + Y(44)),
                f"体感 {weather['feels']}°  湿度 {weather['humidity']}%  风 {weather['wind']}km/h",
                font=F(19), fill=70)
-        y += Y(96)
+        draw_weather_icon(d, w - M - X(108), y - Y(22), X(108), weather.get("code", 0),
+                          max(2, int(3 * S)))
+        y += Y(84)
 
-        for day in weather["days"][1:4]:
-            d.line([M, y, w - M, y], fill=200, width=1)
-            y += Y(10)
-            d.text((M, y), day["label"], font=F(24), fill=0)
-            d.text((M + X(96), y), day["text"], font=F(24), fill=0)
+        for day in weather["days"][1:6]:
+            d.line([M, y, w - M, y], fill=205, width=1)
+            y += Y(7)
+            d.text((M, y), day["label"], font=F(21), fill=0)
+            d.text((M + X(96), y), day["text"], font=F(21), fill=0)
             rng = f"{day['tmin']}° / {day['tmax']}°"
-            rw, _ = text_w(d, rng, F(24))
-            d.text((w - M - rw, y), rng, font=F(24), fill=0)
-            y += Y(38)
+            rw, _ = text_w(d, rng, F(21))
+            d.text((w - M - rw, y), rng, font=F(21), fill=0)
+            y += Y(29)
     else:
         d.text((M, y), "天气暂不可用", font=F(26), fill=0)
         y += Y(40)
@@ -340,11 +414,13 @@ def mock_data(dt):
            "term": "", "festival": "", "level": "吉",
            "yi": ["祭祀", "祈福", "开市", "交易", "纳财", "出行", "订盟", "纳采"],
            "ji": ["嫁娶", "动土", "安葬", "开仓", "掘井", "造屋"], "ok": True}
-    w = {"ok": True, "temp": 8, "feels": 5, "humidity": 46, "wind": 12, "text": "阴",
-         "days": [{"label": "今天", "text": "阴", "tmin": 4, "tmax": 10},
-                  {"label": "明天", "text": "多云", "tmin": 3, "tmax": 12},
-                  {"label": "周三", "text": "晴", "tmin": 2, "tmax": 13},
-                  {"label": "周四", "text": "小雨", "tmin": 5, "tmax": 9}],
+    w = {"ok": True, "temp": 8, "feels": 5, "humidity": 46, "wind": 12, "text": "阴", "code": 3,
+         "days": [{"label": "今天", "text": "阴", "code": 3, "tmin": 4, "tmax": 10},
+                  {"label": "明天", "text": "多云", "code": 2, "tmin": 3, "tmax": 12},
+                  {"label": "后天", "text": "晴", "code": 0, "tmin": 2, "tmax": 13},
+                  {"label": "周四", "text": "小雨", "code": 61, "tmin": 5, "tmax": 9},
+                  {"label": "周五", "text": "小雪", "code": 71, "tmin": -1, "tmax": 3},
+                  {"label": "周六", "text": "雷阵雨", "code": 95, "tmin": 6, "tmax": 14}],
          "ts": time.time()}
     return w, alm
 
