@@ -9,30 +9,25 @@ on:
 concurrency:
   group: render-dash
   cancel-in-progress: false
-
 permissions:
   contents: write
-
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
       TZ: Asia/Shanghai          # 关键：不设的话 runner 是 UTC，日期和时间会错 8 小时
+      PYTHONHASHSEED: "0"        # 关键：固定 set 迭代顺序，否则黄历宜忌每次顺序都不同
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - name: 安装中文字体（runner 默认没有）
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq fonts-noto-cjk
-
       - name: 安装依赖
         run: pip install -r requirements.txt
-
       - name: 渲染面板图
         run: |
           python render.py --city 上海 --lat 31.2304 --lon 121.4737 --out dash.png
@@ -43,7 +38,6 @@ jobs:
           assert im.mode == "L", im.mode
           assert im.size in ((758, 1024), (600, 800), (1072, 1448)), im.size
           PY
-
       - name: 发布到 img 分支（强制单提交，仓库不会膨胀）
         run: |
           set -e
