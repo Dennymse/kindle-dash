@@ -89,6 +89,8 @@ def _as_list(v):
 
 
 def get_almanac(dt):
+    # 同一公历日的宜忌必须一致：统一按当天 12:00 计算，避免不同时辰出不同结果
+    dt = dt.replace(hour=12, minute=0, second=0, microsecond=0)
     out = {"lunar": "", "ganzhi": "", "zodiac": "", "term": "", "festival": "",
            "yi": [], "ji": [], "level": "", "ok": False}
     try:
@@ -144,7 +146,18 @@ WMO = {
 WEEK = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
 
-def get_weather(lat, lon, timeout=8):
+def get_weather(lat, lon, timeout=15):
+    last = None
+    for attempt in range(3):
+        r = _get_weather_once(lat, lon, timeout)
+        if r.get("ok"):
+            return r
+        last = r
+        time.sleep(2 + attempt * 3)
+    return last
+
+
+def _get_weather_once(lat, lon, timeout=15):
     q = {
         "latitude": f"{lat:.4f}",
         "longitude": f"{lon:.4f}",
@@ -395,9 +408,7 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
             y += Y(29)
     else:
         d.text((M, y), "天气暂不可用", font=F(26), fill=0)
-        y += Y(40)
-        if weather.get("error"):
-            d.text((M, y), weather["error"][:40], font=F(16), fill=120)
+        d.text((M, y + Y(40)), "下次刷新会重试", font=F(18), fill=120)
 
     # ---------- 页脚 ----------
     d.text((M, h - Y(54)), "Kindle 信息屏", font=F(16), fill=120)
