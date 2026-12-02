@@ -16,8 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TZ: Asia/Shanghai          # 不设的话 runner 是 UTC，日期会错 8 小时
-      PYTHONHASHSEED: "0"        # 固定 set 顺序，黄历宜忌不乱跳
-      DASH_ART: "1"              # 打开每日一句右侧的小插画；删掉这行就是关闭
+      PYTHONHASHSEED: "0"        # 固定 set 顺序，黄历宜忌不乱跳 DASH_ART: "1"        打开每日一句右侧的小插画；删掉这行就是关闭
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
