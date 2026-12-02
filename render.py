@@ -16,6 +16,7 @@ Kindle 信息屏渲染器（默认 758x1024，8bit 灰度 PNG，适配 Paperwhit
 """
 
 import argparse
+import io
 import json
 import math
 import time
@@ -25,7 +26,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 HERE = Path(__file__).resolve().parent
 
@@ -128,6 +129,20 @@ def get_almanac(dt):
             if item and item not in fest:
                 fest.append(item)
     out["festival"] = " ".join(fest[:2])
+
+    # 下一节气（cnlunar 不同版本字段形态不同，全部做防御式取值）
+    try:
+        nt = getattr(a, "nextSolarTerm", None)
+        ntd = getattr(a, "nextSolarTermDate", None)
+        if nt and str(nt) not in ("无", "None"):
+            out["next_term"] = str(nt)
+            if isinstance(ntd, (tuple, list)) and len(ntd) >= 3:
+                out["next_term_date"] = f"{ntd[1]}月{ntd[2]}日"
+            elif ntd:
+                out["next_term_date"] = str(ntd)
+    except Exception:
+        pass
+
     out["ok"] = True
     return out
 
@@ -177,6 +192,7 @@ def _get_weather_once(lat, lon, timeout=15):
             d = datetime.strptime(daily["time"][i], "%Y-%m-%d")
             days.append({
                 "label": "今天" if i == 0 else ("明天" if i == 1 else ("后天" if i == 2 else WEEK[d.weekday()])),
+                "md": f"{d.month}/{d.day}",
                 "code": daily["weather_code"][i],
                 "text": WMO.get(daily["weather_code"][i], "—"),
                 "tmin": round(daily["temperature_2m_min"][i]),
@@ -310,128 +326,449 @@ def draw_weather_icon(d, x, y, size, code, lw):
         cloud(cx, cy - P(5), 1.0)
 
 
+QUOTES = [
+    ("人生如逆旅，我亦是行人。", "苏轼"),
+    ("Stay hungry, stay foolish.", "Steve Jobs"),
+    ("且将新火试新茶，诗酒趁年华。", "苏轼"),
+    ("Simplicity is the ultimate sophistication.", "Da Vinci"),
+    ("一蓑烟雨任平生。", "苏轼"),
+    ("Not all those who wander are lost.", "Tolkien"),
+    ("采菊东篱下，悠然见南山。", "陶渊明"),
+    ("The best way out is always through.", "Robert Frost"),
+    ("知足知不足，有为有不为。", "冰心"),
+    ("This too shall pass.", "Persian proverb"),
+    ("不乱于心，不困于情。", "丰子恺"),
+    ("What we think, we become.", "Buddha"),
+    ("生活明朗，万物可爱。", "汪曾祺"),
+    ("The unexamined life is not worth living.", "Socrates"),
+    ("凡是过往，皆为序章。", "莎士比亚"),
+    ("Little things make big days.", "Unknown"),
+]
+
+
+def _lcg(seed):
+    x = (int(seed) * 1103515245 + 12345) & 0x7FFFFFFF
+    while True:
+        x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+        yield x / 0x7FFFFFFF
+
+
+def draw_art(d, x0, y0, w, h, seed, lw):
+    """按日期生成的高对比插画：6 个族，参数由日期决定，多年不重复。"""
+    import math as _m
+    rnd = _lcg(seed)
+    fam = int(seed) % 6
+
+    def rv(a, b):
+        return a + next(rnd) * (b - a)
+
+    if fam == 0:      # 日出山峦
+        d.ellipse([x0 + int(w * 0.58), y0 + int(h * 0.10),
+                   x0 + int(w * 0.86), y0 + int(h * 0.38)], fill=0)
+        for k, shade in ((0, 0), (1, 120), (2, 210)):
+            base = y0 + h - int(k * h * 0.06)
+            pts = [(x0, base)]
+            n = 3
+            for i in range(n):
+                px = x0 + int((i + 0.5) * w / n)
+                py = base - int(h * (0.30 + next(rnd) * 0.25))
+                pts.append((px, py))
+            pts += [(x0 + w, base), (x0 + w, y0 + h), (x0, y0 + h)]
+            d.polygon(pts, fill=shade)
+
+    elif fam == 1:    # 城市天际线
+        n = 6 + int(next(rnd) * 4)
+        gap = max(3, w // (n * 4))
+        bw = max(8, (w - gap * (n + 1)) // n)
+        for i in range(n):
+            bh = int(rv(0.25, 0.85) * h)
+            px = x0 + gap + i * (bw + gap)
+            top = y0 + h - bh
+            d.rectangle([px, top, px + bw, y0 + h], fill=0)
+            rows = max(1, bh // 18)
+            for r in range(rows):
+                for c in range(2):
+                    wx = px + 3 + c * (bw // 2)
+                    wy = top + 6 + r * 16
+                    if wy + 6 < y0 + h and wx + 4 < px + bw:
+                        d.rectangle([wx, wy, wx + 4, wy + 6], fill=255)
+
+    elif fam == 2:    # 同心圆
+        cx, cy = x0 + int(rv(0.35, 0.65) * w), y0 + int(rv(0.35, 0.65) * h)
+        for i in range(6):
+            r = int((6 - i) * min(w, h) / 13)
+            shade = 0 if i % 2 == 0 else 255
+            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=shade, outline=0, width=lw)
+
+    elif fam == 3:    # 波浪带
+        bands = 4
+        for k in range(bands):
+            amp = h * rv(0.05, 0.12)
+            base = y0 + int((k + 1) * h / (bands + 1))
+            period = w / rv(1.2, 2.2)
+            phase = rv(0, 6.28)
+            pts = []
+            for i in range(0, w + 1, 5):
+                pts.append((x0 + i, base + int(amp * _m.sin(2 * _m.pi * i / period + phase))))
+            shade = 0 if k % 2 == 0 else 150
+            d.line(pts, fill=shade, width=max(2, lw + 1), joint="curve")
+
+    elif fam == 4:    # 树林
+        d.rectangle([x0, y0 + h - 6, x0 + w, y0 + h], fill=0)
+        n = 4 + int(next(rnd) * 3)
+        for i in range(n):
+            cx = x0 + int((i + 0.5) * w / n)
+            tw_ = int(rv(0.10, 0.16) * w)
+            th = int(rv(0.35, 0.62) * h)
+            base = y0 + h - 6
+            for layer in range(2):
+                dy = int(layer * th * 0.28)
+                half = tw_ // 2 - int(layer * tw_ * 0.12)
+                d.polygon([(cx - half, base - dy), (cx + half, base - dy),
+                           (cx, base - th)], fill=0)
+            d.rectangle([cx - 3, base - 10, cx + 3, base], fill=0)
+
+    else:             # 点阵渐变
+        cols, rows = 9, 7
+        for i in range(cols):
+            for j in range(rows):
+                px = x0 + int((i + 0.5) * w / cols)
+                py = y0 + int((j + 0.5) * h / rows)
+                r = int((1 - j / (rows - 1.0)) * min(w / cols, h / rows) * 0.42)
+                if r > 0:
+                    d.ellipse([px - r, py - r, px + r, py + r], fill=0)
+
+
+CACHE_DIR = HERE / "cache"
+QUOTE_CACHE = CACHE_DIR / "quote.json"
+
+
+def _http_get(url, timeout=12):
+    req = urllib.request.Request(url, headers={"User-Agent": "kindle-dash/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def _read_quote_cache(day):
+    try:
+        j = json.loads(QUOTE_CACHE.read_text(encoding="utf-8"))
+        if j.get("date") == day and j.get("t"):
+            return j["t"], j.get("a", ""), True
+    except Exception:
+        pass
+    return None
+
+
+_QUOTES = None
+
+
+def load_quotes():
+    """优先读同目录 quotes.json（本地大句库），失败则用内置兜底。"""
+    global _QUOTES
+    if _QUOTES is not None:
+        return _QUOTES
+    try:
+        data = json.loads((HERE / "quotes.json").read_text(encoding="utf-8"))
+        out = [(d["t"], d.get("a", "")) for d in data if d.get("t")]
+        if out:
+            _QUOTES = out
+            return _QUOTES
+    except Exception:
+        pass
+    _QUOTES = QUOTES
+    return _QUOTES
+
+
+def daily_quote(dt):
+    """一天一句：优先读当天缓存，没有就联网取一条并缓存；失败才用本地池。"""
+    day = dt.strftime("%Y-%m-%d")
+
+    hit = _read_quote_cache(day)
+    if hit:
+        return hit[0], hit[1]
+
+    for attempt in range(2):
+        try:
+            raw = _http_get("https://v1.hitokoto.cn/?encode=json&c=i&c=k&c=d", timeout=10)
+            j = json.loads(raw.decode("utf-8"))
+            t = (j.get("hitokoto") or "").strip()
+            a = (j.get("from_who") or j.get("from") or "").strip()
+            if t and 4 <= len(t) <= 60:
+                try:
+                    CACHE_DIR.mkdir(exist_ok=True)
+                    QUOTE_CACHE.write_text(
+                        json.dumps({"date": day, "t": t, "a": a}, ensure_ascii=False),
+                        encoding="utf-8")
+                except Exception:
+                    pass
+                print("[quote] fetched:", t[:20])
+                return t, a
+        except Exception as e:
+            print("[quote] fetch failed:", str(e)[:60])
+            time.sleep(1 + attempt)
+
+    pool = load_quotes()
+    q, a = pool[dt.toordinal() % len(pool)]
+    return q, a
+
+
+def daily_art(dt):
+    """按日期 seed 拉一张图（picsum），同一天固定、跨天不同。失败返回 None。"""
+    seed = dt.strftime("%Y%m%d")
+    url = f"https://picsum.photos/seed/{seed}/420/300?grayscale"
+    try:
+        data = _http_get(url, timeout=15)
+        im = Image.open(io.BytesIO(data)).convert("L")
+        im = ImageOps.autocontrast(im, cutoff=1)
+        import statistics  # noqa
+        from PIL import ImageStat
+        st = ImageStat.Stat(im)
+        mean, sd = st.mean[0], st.stddev[0]
+        print(f"[art] fetched: {im.size} mean={mean:.0f} sd={sd:.0f}")
+        # 质量闸门：太白/太黑/没对比度的图在墨水屏上只会变成噪点
+        if not (40 <= mean <= 215) or sd < 32:
+            print("[art] rejected (low contrast)")
+            return None
+        return im
+    except Exception as e:
+        print("[art] fetch failed:", str(e)[:60])
+        return None
+
+
 def render(dt, city, weather, alm, out_path, w=W, h=H):
-    S = w / BASE_W
-    SY = h / BASE_H
+    """D2 版式：758x1024 原生设计，其他尺寸按比例缩放。"""
+    KX = w / 758.0
+    KY = h / 1024.0
     img = Image.new("L", (w, h), 255)
     d = ImageDraw.Draw(img)
-    M = int(36 * S)
-
-    def F(size, bold=False):
-        return font(max(9, int(size * S)), bold)
+    M = int(42 * KX)
 
     def X(v):
-        return int(v * S)
+        return int(v * KX)
 
     def Y(v):
-        return int(v * SY)
+        return int(v * KY)
+
+    def F(size, bold=False):
+        return font(max(9, int(size * KX)), bold)
+
+    def tw(s, f):
+        return text_w(d, s, f)[0]
+
+    def wrap2(items, f, max_w, max_lines=2):
+        """按事项折行，放不下的用省略号收尾。"""
+        if not items:
+            return ["—"]
+        lines, cur, done = [], "", 0
+        for idx, it in enumerate(items):
+            piece = it if not cur else "、" + it
+            if tw(cur + piece, f) <= max_w:
+                cur += piece
+                done = idx + 1
+                continue
+            if cur:
+                lines.append(cur)
+                cur = ""
+            if len(lines) >= max_lines:
+                lines[-1] += "…"
+                return lines[:max_lines]
+            cur = it
+            done = idx + 1
+        if cur:
+            lines.append(cur)
+        if done < len(items) and lines:
+            lines[-1] += "…"
+        return lines[:max_lines]
+
+    def label_box(x, y, ch, size=23):
+        f = F(size, True)
+        bw = tw(ch, f)
+        d.rectangle([x, y, x + bw + X(16), y + Y(size + 8)], fill=0)
+        d.text((x + X(8), y + Y(4)), ch, font=f, fill=255)
+        return bw + X(16)
 
     # ---------- 顶部 ----------
-    d.text((M, Y(28)), city, font=F(22, True), fill=0)
+    d.text((M, Y(34)), city, font=F(21, True), fill=0)
     stamp = "更新 " + dt.strftime("%H:%M")
-    tw, _ = text_w(d, stamp, F(20))
-    d.text((w - M - tw, Y(30)), stamp, font=F(20), fill=110)
+    d.text((w - M - tw(stamp, F(18)), Y(38)), stamp, font=F(18), fill=120)
 
     # ---------- 日期 ----------
-    big = f"{dt.month}月{dt.day}日"
-    f_big = F(66, True)
-    d.text((M - X(3), Y(66)), big, font=f_big, fill=0)
-    bw, bh = text_w(d, big, f_big)
-    d.text((M + bw + X(12), Y(66) + bh - int(34 * SY)), WEEK[dt.weekday()], font=F(30, True), fill=0)
+    ds = f"{dt.month}月{dt.day}日"
+    d.text((M - X(3), Y(70)), ds, font=F(60, True), fill=0)
+    dw = tw(ds, F(60, True))
+    d.text((M + dw + X(14), Y(96)), WEEK[dt.weekday()], font=F(28), fill=0)
+    d.text((M, Y(150)), f"农历 {alm.get('lunar', '')} · {alm.get('zodiac', '')}年", font=F(22), fill=0)
 
-    # ---------- 农历 / 干支 ----------
-    y = Y(168)
-    if alm.get("lunar"):
-        line = "农历 " + alm["lunar"]
-        if alm.get("zodiac"):
-            line += f" · {alm['zodiac']}年"
-        d.text((M, y), line, font=F(26), fill=0)
-        y += Y(38)
-    if alm.get("ganzhi"):
-        d.text((M, y), alm["ganzhi"], font=F(22), fill=70)
-        y += Y(34)
+    sub = alm.get("ganzhi", "")
+    if alm.get("term"):
+        sub += f" · 节气 {alm['term']}"
+    elif alm.get("next_term"):
+        sub += f" · 下一节气 {alm['next_term']} {alm.get('next_term_date', '')}"
+    if alm.get("festival"):
+        sub += f" · {alm['festival']}"
+    d.text((M, Y(186)), sub, font=F(18), fill=105)
 
-    tags = [t for t in (alm.get("term"), alm.get("festival")) if t]
-    if tags:
-        d.text((M, y), " · ".join(tags), font=F(22), fill=0)
-        y += Y(34)
+    # ---------- 天气（右上）----------
+    bx = w - M - X(250)
+    draw_weather_icon(d, bx, Y(66), X(80), weather.get("code", 0), max(2, int(3 * KX)))
+    d.text((bx + X(96), Y(58)), f"{weather.get('temp', '--')}°", font=F(54, True), fill=0)
+    d.text((bx + X(100), Y(118)), weather.get("text", ""), font=F(22), fill=0)
+    d.text((bx, Y(156)),
+           f"体感 {weather.get('feels', '--')}°  湿度 {weather.get('humidity', '--')}%  风 {weather.get('wind', '--')}km/h",
+           font=F(16), fill=100)
 
-    y = max(y + Y(8), Y(246))
-    d.line([M, y, w - M, y], fill=0, width=max(1, int(2 * S)))
-    y += Y(18)
+    # ---------- 分栏线 ----------
+    y = Y(232)
+    d.line([M, y, w - M, y], fill=0, width=max(1, int(2 * KX)))
+    y = Y(252)
 
-    # ---------- 宜 ----------
-    f_lab, f_txt = F(28, True), F(22)
-    lab_h = int(30 * S)
-    lw = draw_label(d, M, y, "宜", f_lab, lab_h)
-    lines = wrap_items(d, alm["yi"], f_txt, w - M * 2 - lw - X(14), 2) if alm["yi"] else ["—"]
-    ty = y + Y(2)
-    for ln in lines:
-        d.text((M + lw + X(14), ty), ln, font=f_txt, fill=0)
-        ty += Y(32)
-    y = max(ty, y + Y(40)) + Y(12)
+    # ---------- 黄历：两栏，每栏最多 2 行 ----------
+    colw = (w - 2 * M - X(30)) // 2
+    f_item = F(19)
+    line_h = Y(27)
 
-    # ---------- 忌 ----------
-    lw = draw_label(d, M, y, "忌", f_lab, lab_h)
-    lines = wrap_items(d, alm["ji"], f_txt, w - M * 2 - lw - X(14), 2) if alm["ji"] else ["—"]
-    ty = y + Y(2)
-    for ln in lines:
-        d.text((M + lw + X(14), ty), ln, font=f_txt, fill=0)
-        ty += Y(32)
-    y = max(ty, y + Y(40)) + Y(14)
+    lw = label_box(M, y, "宜")
+    left_lines = wrap2(alm.get("yi", []), f_item, colw - lw - X(12), 2)
+    for i, ln in enumerate(left_lines):
+        d.text((M + lw + X(10), y + Y(2) + i * line_h), ln, font=f_item, fill=0)
 
+    x2 = M + colw + X(30)
+    lw2 = label_box(x2, y, "忌")
+    right_lines = wrap2(alm.get("ji", []), f_item, colw - lw2 - X(12), 2)
+    for i, ln in enumerate(right_lines):
+        d.text((x2 + lw2 + X(10), y + Y(2) + i * line_h), ln, font=f_item, fill=0)
+
+    block_h = max(len(left_lines), len(right_lines), 2) * line_h + Y(10)
+    y = y + block_h
     d.line([M, y, w - M, y], fill=0, width=1)
-    y += Y(22)
+    y += Y(16)
 
-    # ---------- 天气 ----------
-    if weather.get("ok"):
-        f_temp = F(70, True)
-        t = f"{weather['temp']}°"
-        d.text((M - X(4), y - Y(12)), t, font=f_temp, fill=0)
-        tw, _ = text_w(d, t, f_temp)
-        d.text((M + tw + X(8), y), weather["text"], font=F(30, True), fill=0)
-        d.text((M + tw + X(10), y + Y(44)),
-               f"体感 {weather['feels']}°  湿度 {weather['humidity']}%  风 {weather['wind']}km/h",
-               font=F(19), fill=70)
-        draw_weather_icon(d, w - M - X(108), y - Y(22), X(108), weather.get("code", 0),
-                          max(2, int(3 * S)))
-        y += Y(84)
+    # ---------- 未来 5 天：五列 ----------
+    d.text((M, y), "未来 5 天", font=F(17), fill=110)
+    legend = "最高 / 最低"
+    d.text((w - M - tw(legend, F(15)), y), legend, font=F(15), fill=150)
+    y += Y(32)
 
-        for day in weather["days"][1:6]:
-            d.line([M, y, w - M, y], fill=205, width=1)
-            y += Y(7)
-            d.text((M, y), day["label"], font=F(21), fill=0)
-            d.text((M + X(96), y), day["text"], font=F(21), fill=0)
-            rng = f"{day['tmin']}° / {day['tmax']}°"
-            rw, _ = text_w(d, rng, F(21))
-            d.text((w - M - rw, y), rng, font=F(21), fill=0)
-            y += Y(29)
-    else:
-        d.text((M, y), "天气暂不可用", font=F(26), fill=0)
-        d.text((M, y + Y(40)), "下次刷新会重试", font=F(18), fill=120)
+    days = weather.get("days", [])[1:6]
+    colw = (w - 2 * M) // 5
+    centers = [M + i * colw + colw // 2 for i in range(len(days))]
+    base_y = y
+    d.line([M, y, w - M, y], fill=205, width=1)
+    y += Y(14)
+    for i, day in enumerate(days):
+        cx = M + i * colw + colw // 2
+        head = day["label"]
+        if day.get("md"):
+            head += " " + day["md"]
+        d.text((cx - tw(head, F(18)) // 2, y), head, font=F(18), fill=100)
+        draw_weather_icon(d, cx - X(22), y + Y(30), X(44), day.get("code", 0), max(1, int(2 * KX)))
+        d.text((cx - tw(day["text"], F(18)) // 2, y + Y(84)), day["text"], font=F(18), fill=0)
+        hi = f"{day['tmax']}°"
+        lo = f"{day['tmin']}°"
+        d.text((cx - tw(hi, F(27)) // 2, y + Y(114)), hi, font=F(27, True), fill=0)
+        d.text((cx - tw(lo, F(24)) // 2, y + Y(152)), lo, font=F(24), fill=0)
+
+    y += Y(186)
+
+    # ---------- 温度趋势 ----------
+    d.text((M, y), "温度趋势", font=F(17), fill=110)
+    y += Y(24)
+    chart_h = min(Y(200), h - Y(230) - y)
+    if days and chart_h > Y(80):
+        _trend_chart(d, days, centers, y, chart_h, X, Y, F, tw)
+        y += chart_h + Y(46)
+
+    # ---------- 每日一句 ----------
+    qy = h - Y(150)
+    d.line([M, qy - Y(22), w - M, qy - Y(22)], fill=205, width=1)
+    d.text((M, qy - Y(14)), "每日一句", font=F(14), fill=150)
+
+    q, author = daily_quote(dt)
+    f_q = F(20)
+
+    # 短句（<版面 60%）才配图
+    short = text_w(d, q, f_q)[0] < int(w * 0.60)
+    max_w = w - 2 * M - X(210) if short else w - 2 * M
+
+    lines, cur = [], ""
+    for ch in q:
+        if text_w(d, cur + ch, f_q)[0] <= max_w or not cur:
+            cur += ch
+        else:
+            lines.append(cur)
+            cur = ch
+    if cur:
+        lines.append(cur)
+
+    ly = qy + Y(4)
+    for i, ln in enumerate(lines[:2]):
+        d.text((M, ly + i * Y(30)), ln, font=f_q, fill=0)
+    d.text((M + X(4), ly + len(lines[:2]) * Y(30) + Y(2)), f"—— {author}", font=F(15), fill=130)
+
+    if short:
+        draw_art(d, w - M - X(200), qy - Y(34), X(200), Y(150), dt.toordinal(),
+                 max(2, int(2 * KX)))
 
     # ---------- 页脚 ----------
-    d.text((M, h - Y(54)), "Kindle 信息屏", font=F(16), fill=120)
-    foot = "黄历 " + ("cnlunar" if alm.get("ok") else "未安装")
-    fw, _ = text_w(d, foot, F(16))
-    d.text((w - M - fw, h - Y(54)), foot, font=F(16), fill=120)
+    foot = "每小时自动更新"
+    d.text((w - M - tw(foot, F(14)), h - Y(26)), foot, font=F(14), fill=160)
 
     img.convert("L").save(out_path, "PNG", optimize=True)
     return out_path
 
 
+def _trend_chart(d, days, centers, y, h, X, Y, F, tw):
+    """5 天温度趋势：点的 x 直接取上方五列的列心，保证上下对齐。"""
+    if not days:
+        return
+    lo = min(d_["tmin"] for d_ in days) - 2
+    hi = max(d_["tmax"] for d_ in days) + 2
+    if hi - lo < 6:
+        hi = lo + 6
+
+    def ty(t):
+        return y + h - int((t - lo) / (hi - lo) * h)
+
+    x0, x1 = centers[0], centers[-1]
+    tt = lo
+    while tt <= hi:
+        yy = ty(tt)
+        d.line([x0, yy, x1, yy], fill=228, width=1)
+        tt += 5
+
+    hi_pts, lo_pts = [], []
+    for i, day in enumerate(days):
+        px = centers[i]
+        hi_pts.append((px, ty(day["tmax"])))
+        lo_pts.append((px, ty(day["tmin"])))
+
+    for i in range(len(lo_pts) - 1):
+        d.line([lo_pts[i], lo_pts[i + 1]], fill=95, width=3)
+    for i in range(len(hi_pts) - 1):
+        d.line([hi_pts[i], hi_pts[i + 1]], fill=0, width=4)
+
+    for i, day in enumerate(days):
+        hx, hy = hi_pts[i]
+        d.ellipse([hx - 5, hy - 5, hx + 5, hy + 5], fill=0)
+        d.text((hx - tw(f"{day['tmax']}°", F(18)) // 2, hy - Y(28)), f"{day['tmax']}°", font=F(18), fill=0)
+        lx, ly = lo_pts[i]
+        d.ellipse([lx - 4, ly - 4, lx + 4, ly + 4], fill=255, outline=95, width=2)
+        d.text((lx - tw(f"{day['tmin']}°", F(16)) // 2, ly + Y(10)), f"{day['tmin']}°", font=F(16), fill=0)
+
+
 def mock_data(dt):
     alm = {"lunar": "十月十二", "ganzhi": "丙午 己亥 戊戌", "zodiac": "马",
-           "term": "", "festival": "", "level": "吉",
+           "term": "", "next_term": "大雪", "next_term_date": "12月7日",
+           "festival": "", "level": "吉",
            "yi": ["祭祀", "祈福", "开市", "交易", "纳财", "出行", "订盟", "纳采"],
            "ji": ["嫁娶", "动土", "安葬", "开仓", "掘井", "造屋"], "ok": True}
     w = {"ok": True, "temp": 8, "feels": 5, "humidity": 46, "wind": 12, "text": "阴", "code": 3,
          "days": [{"label": "今天", "text": "阴", "code": 3, "tmin": 4, "tmax": 10},
-                  {"label": "明天", "text": "多云", "code": 2, "tmin": 3, "tmax": 12},
-                  {"label": "后天", "text": "晴", "code": 0, "tmin": 2, "tmax": 13},
-                  {"label": "周四", "text": "小雨", "code": 61, "tmin": 5, "tmax": 9},
-                  {"label": "周五", "text": "小雪", "code": 71, "tmin": -1, "tmax": 3},
-                  {"label": "周六", "text": "雷阵雨", "code": 95, "tmin": 6, "tmax": 14}],
+                  {"label": "明天", "text": "多云", "code": 2, "tmin": 3, "tmax": 12, "md": "12/3"},
+                  {"label": "后天", "text": "晴", "code": 0, "tmin": 2, "tmax": 13, "md": "12/4"},
+                  {"label": "周四", "text": "小雨", "code": 61, "tmin": 5, "tmax": 9, "md": "12/5"},
+                  {"label": "周五", "text": "小雪", "code": 71, "tmin": -1, "tmax": 3, "md": "12/6"},
+                  {"label": "周六", "text": "雷阵雨", "code": 95, "tmin": 6, "tmax": 14, "md": "12/7"}],
          "ts": time.time()}
     return w, alm
 
