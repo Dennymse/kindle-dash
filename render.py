@@ -561,12 +561,15 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
             lines[-1] += "…"
         return lines[:max_lines]
 
-    def label_box(x, y, ch, size=23):
-        f = F(size, True)
-        bw = tw(ch, f)
-        d.rectangle([x, y, x + bw + X(16), y + Y(size + 8)], fill=0)
-        d.text((x + X(8), y + Y(4)), ch, font=f, fill=255)
-        return bw + X(16)
+    def label_box(x, y, ch, size=26):
+        f = F(size, False)
+        bb = d.textbbox((0, 0), ch, font=f)
+        tw_, th_ = bb[2] - bb[0], bb[3] - bb[1]
+        side = max(tw_, th_) + X(14)      # 正方形徽章
+        d.rectangle([x, y, x + side, y + side], fill=0)
+        d.text((x + (side - tw_) / 2 - bb[0], y + (side - th_) / 2 - bb[1]),
+               ch, font=f, fill=255)
+        return side
 
     # ---------- 顶部 ----------
     d.text((M, Y(34)), city, font=F(21, True), fill=0)
