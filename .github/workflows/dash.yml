@@ -15,14 +15,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      TZ: Asia/Shanghai          # 关键：不设的话 runner 是 UTC，日期和时间会错 8 小时
-      PYTHONHASHSEED: "0"        # 关键：固定 set 迭代顺序，否则黄历宜忌每次顺序都不同
+      TZ: Asia/Shanghai          # 不设的话 runner 是 UTC，日期会错 8 小时
+      PYTHONHASHSEED: "0"        # 固定 set 顺序，黄历宜忌不乱跳
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: 安装中文字体（runner 默认没有）
+      - name: 安装中文字体
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq fonts-noto-cjk
@@ -36,9 +36,20 @@ jobs:
           im = Image.open("dash.png")
           print("size =", im.size, "mode =", im.mode)
           assert im.mode == "L", im.mode
-          assert im.size in ((758, 1024), (600, 800), (1072, 1448)), im.size
+          assert im.size == (758, 1024), im.size
           PY
-      - name: 发布到 img 分支（强制单提交，仓库不会膨胀）
+      - name: 保存当天句子缓存（让“每日一句”整天不变）
+        run: |
+          if [ -f cache/quote.json ]; then
+            git add -f cache/quote.json
+            if ! git diff --cached --quiet; then
+              git -c user.name="kindle-dash-bot" \
+                  -c user.email="actions@users.noreply.github.com" \
+                  commit -m "quote: $(date -u +%F)"
+              git push
+            fi
+          fi
+      - name: 发布图片到 img 分支
         run: |
           set -e
           git config user.name  "kindle-dash-bot"
