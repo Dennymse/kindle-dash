@@ -18,6 +18,7 @@ Kindle 信息屏渲染器（默认 758x1024，8bit 灰度 PNG，适配 Paperwhit
 import argparse
 import io
 import json
+import os
 import math
 import time
 import urllib.parse
@@ -354,89 +355,69 @@ def _lcg(seed):
 
 
 def draw_art(d, x0, y0, w, h, seed, lw):
-    """按日期生成的高对比插画：6 个族，参数由日期决定，多年不重复。"""
+    """小幅细线插画：6 款，参数由日期决定；只做点缀，不抢文字。"""
     import math as _m
     rnd = _lcg(seed)
-    fam = int(seed) % 6
+    fam = [0, 4, 2][int(seed) % 3]   # 只用三款读得清的：山、纸飞机、水波
+    thin = max(1, lw - 1)
+    mid = 110
 
     def rv(a, b):
         return a + next(rnd) * (b - a)
 
-    if fam == 0:      # 日出山峦
-        d.ellipse([x0 + int(w * 0.58), y0 + int(h * 0.10),
-                   x0 + int(w * 0.86), y0 + int(h * 0.38)], fill=0)
-        for k, shade in ((0, 0), (1, 120), (2, 210)):
-            base = y0 + h - int(k * h * 0.06)
+    if fam == 0:      # 远山与日
+        d.ellipse([x0 + w * 0.62, y0 + h * 0.12, x0 + w * 0.84, y0 + h * 0.40], outline=0, width=thin)
+        for k, off in ((0, 0.0), (1, 0.10), (2, 0.20)):
+            base = y0 + h - int(h * off)
             pts = [(x0, base)]
-            n = 3
-            for i in range(n):
-                px = x0 + int((i + 0.5) * w / n)
-                py = base - int(h * (0.30 + next(rnd) * 0.25))
-                pts.append((px, py))
-            pts += [(x0 + w, base), (x0 + w, y0 + h), (x0, y0 + h)]
-            d.polygon(pts, fill=shade)
+            k2 = 3
+            for i in range(k2):
+                pts.append((x0 + int((i + 0.5) * w / k2),
+                            base - int(h * (0.22 + next(rnd) * 0.18))))
+            pts.append((x0 + w, base))
+            d.line(pts, fill=0 if k == 0 else mid, width=thin, joint="curve")
 
-    elif fam == 1:    # 城市天际线
-        n = 6 + int(next(rnd) * 4)
-        gap = max(3, w // (n * 4))
-        bw = max(8, (w - gap * (n + 1)) // n)
-        for i in range(n):
-            bh = int(rv(0.25, 0.85) * h)
-            px = x0 + gap + i * (bw + gap)
-            top = y0 + h - bh
-            d.rectangle([px, top, px + bw, y0 + h], fill=0)
-            rows = max(1, bh // 18)
-            for r in range(rows):
-                for c in range(2):
-                    wx = px + 3 + c * (bw // 2)
-                    wy = top + 6 + r * 16
-                    if wy + 6 < y0 + h and wx + 4 < px + bw:
-                        d.rectangle([wx, wy, wx + 4, wy + 6], fill=255)
+    elif fam == 1:    # 小树
+        base = y0 + h - 4
+        d.line([(x0 + w // 2, base), (x0 + w // 2, base - int(h * 0.22))], fill=0, width=thin)
+        cx, cy = x0 + w // 2, base - int(h * 0.48)
+        r = int(h * 0.20)
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=0, width=thin)
+        d.ellipse([cx - int(r * 0.6), cy - int(r * 1.4), cx + int(r * 0.6), cy - int(r * 0.2)],
+                  outline=mid, width=thin)
 
-    elif fam == 2:    # 同心圆
-        cx, cy = x0 + int(rv(0.35, 0.65) * w), y0 + int(rv(0.35, 0.65) * h)
-        for i in range(6):
-            r = int((6 - i) * min(w, h) / 13)
-            shade = 0 if i % 2 == 0 else 255
-            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=shade, outline=0, width=lw)
-
-    elif fam == 3:    # 波浪带
-        bands = 4
-        for k in range(bands):
-            amp = h * rv(0.05, 0.12)
-            base = y0 + int((k + 1) * h / (bands + 1))
-            period = w / rv(1.2, 2.2)
+    elif fam == 2:    # 三道水波
+        for k in range(3):
+            base = y0 + int((k + 1) * h / 4)
+            amp = h * 0.05
             phase = rv(0, 6.28)
-            pts = []
-            for i in range(0, w + 1, 5):
-                pts.append((x0 + i, base + int(amp * _m.sin(2 * _m.pi * i / period + phase))))
-            shade = 0 if k % 2 == 0 else 150
-            d.line(pts, fill=shade, width=max(2, lw + 1), joint="curve")
+            period = w / rv(1.2, 2.0)
+            pts = [(x0 + i, base + int(amp * _m.sin(2 * _m.pi * i / period + phase)))
+                   for i in range(0, w + 1, 4)]
+            d.line(pts, fill=0 if k != 1 else mid, width=thin, joint="curve")
 
-    elif fam == 4:    # 树林
-        d.rectangle([x0, y0 + h - 6, x0 + w, y0 + h], fill=0)
-        n = 4 + int(next(rnd) * 3)
-        for i in range(n):
-            cx = x0 + int((i + 0.5) * w / n)
-            tw_ = int(rv(0.10, 0.16) * w)
-            th = int(rv(0.35, 0.62) * h)
-            base = y0 + h - 6
-            for layer in range(2):
-                dy = int(layer * th * 0.28)
-                half = tw_ // 2 - int(layer * tw_ * 0.12)
-                d.polygon([(cx - half, base - dy), (cx + half, base - dy),
-                           (cx, base - th)], fill=0)
-            d.rectangle([cx - 3, base - 10, cx + 3, base], fill=0)
+    elif fam == 3:    # 月与云
+        d.ellipse([x0 + w * 0.10, y0 + h * 0.10, x0 + w * 0.40, y0 + h * 0.40], outline=0, width=thin)
+        d.ellipse([x0 + w * 0.24, y0 + h * 0.04, x0 + w * 0.54, y0 + h * 0.34], fill=255)
+        d.arc([x0 + w * 0.30, y0 + h * 0.55, x0 + w * 0.80, y0 + h * 0.85], 200, 340, fill=0, width=thin)
+        d.arc([x0 + w * 0.55, y0 + h * 0.60, x0 + w * 0.95, y0 + h * 0.88], 200, 340, fill=mid, width=thin)
 
-    else:             # 点阵渐变
-        cols, rows = 9, 7
-        for i in range(cols):
-            for j in range(rows):
-                px = x0 + int((i + 0.5) * w / cols)
-                py = y0 + int((j + 0.5) * h / rows)
-                r = int((1 - j / (rows - 1.0)) * min(w / cols, h / rows) * 0.42)
-                if r > 0:
-                    d.ellipse([px - r, py - r, px + r, py + r], fill=0)
+    elif fam == 4:    # 纸飞机
+        a1 = (x0 + 8, y0 + int(h * 0.62))
+        b1 = (x0 + w - 8, y0 + int(h * 0.18))
+        c1 = (x0 + int(w * 0.42), y0 + int(h * 0.88))
+        d.line([a1, b1], fill=0, width=thin)
+        d.line([b1, c1], fill=0, width=thin)
+        d.line([c1, a1], fill=0, width=thin)
+        d.line([b1, (x0 + int(w * 0.28), y0 + int(h * 0.60))], fill=mid, width=thin)
+
+    else:             # 星座
+        pts = [(x0 + int(rv(0.08, 0.92) * w), y0 + int(rv(0.10, 0.90) * h)) for _ in range(6)]
+        pts.sort()
+        for i in range(len(pts) - 1):
+            d.line([pts[i], pts[i + 1]], fill=mid, width=thin)
+        for (px, py) in pts:
+            d.ellipse([px - 2, py - 2, px + 2, py + 2], fill=0)
 
 
 CACHE_DIR = HERE / "cache"
@@ -705,8 +686,8 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
         d.text((M, ly + i * Y(30)), ln, font=f_q, fill=0)
     d.text((M + X(4), ly + len(lines[:2]) * Y(30) + Y(2)), f"—— {author}", font=F(15), fill=130)
 
-    if short:
-        draw_art(d, w - M - X(200), qy - Y(34), X(200), Y(150), dt.toordinal(),
+    if short and os.environ.get("DASH_ART", "0") == "1":
+        draw_art(d, w - M - X(150), qy - Y(6), X(150), Y(104), dt.toordinal(),
                  max(2, int(2 * KX)))
 
     # ---------- 页脚 ----------
