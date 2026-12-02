@@ -516,6 +516,56 @@ def daily_art(dt):
         return None
 
 
+HOLIDAYS = [
+    ("元旦", (2026, 1, 1)), ("春节", (2026, 2, 17)), ("清明节", (2026, 4, 5)),
+    ("劳动节", (2026, 5, 1)), ("端午节", (2026, 6, 19)), ("中秋节", (2026, 9, 25)),
+    ("国庆节", (2026, 10, 1)),
+    ("元旦", (2027, 1, 1)), ("春节", (2027, 2, 6)), ("清明节", (2027, 4, 5)),
+    ("劳动节", (2027, 5, 1)), ("端午节", (2027, 6, 9)), ("中秋节", (2027, 9, 15)),
+    ("国庆节", (2027, 10, 1)),
+    ("元旦", (2028, 1, 1)), ("春节", (2028, 1, 26)), ("清明节", (2028, 4, 4)),
+    ("劳动节", (2028, 5, 1)), ("端午节", (2028, 5, 28)), ("中秋节", (2028, 10, 3)),
+    ("国庆节", (2028, 10, 1)),
+]
+
+
+def next_holiday(dt):
+    """返回 (节日名, 日期, 还有多少天)。表里没有更晚的日期就返回 None。"""
+    today = dt.date()
+    for name, (y, m, d2) in sorted(HOLIDAYS, key=lambda x: x[1]):
+        try:
+            hd = datetime(y, m, d2).date()
+        except ValueError:
+            continue
+        if hd >= today:
+            return name, hd, (hd - today).days
+    return None
+
+
+def weather_alerts(w):
+    """从天气数据推导提醒（非官方预警）。"""
+    out = []
+    code = int(w.get("code", 0) or 0)
+    wind = float(w.get("wind", 0) or 0)
+    days = w.get("days") or []
+    tmax = days[0]["tmax"] if days else None
+    tmin = days[0]["tmin"] if days else None
+
+    if code in (95, 96, 99):
+        out.append("雷暴")
+    if code in (65, 82):
+        out.append("暴雨")
+    if code in (75, 86):
+        out.append("大雪")
+    if wind >= 40:
+        out.append("大风")
+    if tmax is not None and tmax >= 35:
+        out.append("高温")
+    if tmin is not None and tmin <= -10:
+        out.append("严寒")
+    return out
+
+
 def render(dt, city, weather, alm, out_path, w=W, h=H):
     """D2 版式：758x1024 原生设计，其他尺寸按比例缩放。"""
     KX = w / 758.0
@@ -572,58 +622,95 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
         return side
 
     # ---------- 顶部 ----------
-    d.text((M, Y(34)), city, font=F(21, True), fill=0)
+    d.text((M, Y(30)), city, font=F(21, True), fill=0)
     stamp = "更新 " + dt.strftime("%H:%M")
-    d.text((w - M - tw(stamp, F(18)), Y(38)), stamp, font=F(18), fill=120)
+    d.text((w - M - tw(stamp, F(18)), Y(34)), stamp, font=F(18), fill=120)
 
-    # ---------- 日期 ----------
+    # 两栏共用三条基线：日期/温度、农历/天气、干支/体感
+    b1, b2, b3 = Y(134), Y(178), Y(212)
+
+    # 左：日期
     ds = f"{dt.month}月{dt.day}日"
-    d.text((M - X(3), Y(70)), ds, font=F(60, True), fill=0)
+    d.text((M - X(3), b1), ds, font=F(60, True), fill=0, anchor="ls")
     dw = tw(ds, F(60, True))
-    d.text((M + dw + X(14), Y(96)), WEEK[dt.weekday()], font=F(28), fill=0)
-    d.text((M, Y(150)), f"农历 {alm.get('lunar', '')} · {alm.get('zodiac', '')}年", font=F(22), fill=0)
+    d.text((M + dw + X(14), b1), WEEK[dt.weekday()], font=F(28), fill=0, anchor="ls")
+    d.text((M, b2), f"农历 {alm.get('lunar', '')} · {alm.get('zodiac', '')}年",
+           font=F(22), fill=0, anchor="ls")
 
     sub = alm.get("ganzhi", "")
     if alm.get("term"):
         sub += f" · 节气 {alm['term']}"
     elif alm.get("next_term"):
         sub += f" · 下一节气 {alm['next_term']} {alm.get('next_term_date', '')}"
-    if alm.get("festival"):
-        sub += f" · {alm['festival']}"
-    d.text((M, Y(186)), sub, font=F(18), fill=105)
+    d.text((M, b3), sub, font=F(18), fill=105, anchor="ls")
 
-    # ---------- 天气（右上）----------
+    # 左：节假日倒计时
+    nh = next_holiday(dt)
+    if nh:
+        name, hd, days_left = nh
+        txt = f"距{name} {days_left} 天" if days_left > 0 else f"今天是{name}"
+        d.text((M, Y(244)), txt, font=F(18, True), fill=0, anchor="ls")
+
+    # 右：天气（与左侧同基线）
     bx = w - M - X(250)
-    draw_weather_icon(d, bx, Y(66), X(80), weather.get("code", 0), max(2, int(3 * KX)))
-    d.text((bx + X(96), Y(58)), f"{weather.get('temp', '--')}°", font=F(54, True), fill=0)
-    d.text((bx + X(100), Y(118)), weather.get("text", ""), font=F(22), fill=0)
-    d.text((bx, Y(156)),
-           f"体感 {weather.get('feels', '--')}°  湿度 {weather.get('humidity', '--')}%  风 {weather.get('wind', '--')}km/h",
-           font=F(16), fill=100)
+    draw_weather_icon(d, bx, b1 - Y(60), X(78), weather.get("code", 0), max(2, int(3 * KX)))
+    d.text((bx + X(98), b1), f"{weather.get('temp', '--')}°", font=F(54, True), fill=0, anchor="ls")
+    d.text((bx + X(100), b2), weather.get("text", ""), font=F(22), fill=0, anchor="ls")
+    d.text((bx, b3),
+           f"体感 {weather.get('feels', '--')}° 湿度 {weather.get('humidity', '--')}% 风 {weather.get('wind', '--')}km/h",
+           font=F(16), fill=100, anchor="ls")
+
+    # 右：天气提醒
+    alerts = weather_alerts(weather)
+    if alerts:
+        ay = Y(244)
+        label = " · ".join(alerts)
+        fw_ = F(15, True)
+        tri = X(9)
+        d.polygon([(bx, ay - Y(12)), (bx + tri, ay - Y(12)), (bx + tri // 2, ay - Y(1))], fill=0)
+        tx0 = bx + tri + X(6)
+        d.rectangle([bx - X(4), ay - Y(17), tx0 + tw(label, fw_) + X(8), ay + Y(6)],
+                    outline=0, width=2)
+        d.text((tx0, ay), label, font=fw_, fill=0, anchor="ls")
 
     # ---------- 分栏线 ----------
-    y = Y(232)
+    y = Y(268)
     d.line([M, y, w - M, y], fill=0, width=max(1, int(2 * KX)))
-    y = Y(252)
+    y = Y(288)
 
-    # ---------- 黄历：两栏，每栏最多 2 行 ----------
+    # ---------- 黄历：两栏，每栏最多 2 行；徽章与整块垂直居中 ----------
     colw = (w - 2 * M - X(30)) // 2
     f_item = F(19)
     line_h = Y(27)
+    f_badge = F(26, False)
+    bb = d.textbbox((0, 0), "宜", font=f_badge)
+    side = max(bb[2] - bb[0], bb[3] - bb[1]) + X(14)
 
-    lw = label_box(M, y, "宜")
-    left_lines = wrap2(alm.get("yi", []), f_item, colw - lw - X(12), 2)
+    left_lines = wrap2(alm.get("yi", []), f_item, colw - side - X(12), 2)
+    right_lines = wrap2(alm.get("ji", []), f_item, colw - side - X(12), 2)
+    rows = max(len(left_lines), len(right_lines), 1)
+    block_h = rows * line_h
+    by = y + (block_h - side) // 2          # 两个徽章同一高度
+    ly = y + (block_h - len(left_lines) * line_h) // 2
+    ry = y + (block_h - len(right_lines) * line_h) // 2
+
+    def draw_badge(bx0, ch, by0):
+        bb2 = d.textbbox((0, 0), ch, font=f_badge)
+        tw2, th2 = bb2[2] - bb2[0], bb2[3] - bb2[1]
+        d.rectangle([bx0, by0, bx0 + side, by0 + side], fill=0)
+        d.text((bx0 + (side - tw2) / 2 - bb2[0], by0 + (side - th2) / 2 - bb2[1]),
+               ch, font=f_badge, fill=255)
+
+    draw_badge(M, "宜", by)
     for i, ln in enumerate(left_lines):
-        d.text((M + lw + X(10), y + Y(2) + i * line_h), ln, font=f_item, fill=0)
+        d.text((M + side + X(10), ly + i * line_h), ln, font=f_item, fill=0)
 
     x2 = M + colw + X(30)
-    lw2 = label_box(x2, y, "忌")
-    right_lines = wrap2(alm.get("ji", []), f_item, colw - lw2 - X(12), 2)
+    draw_badge(x2, "忌", by)
     for i, ln in enumerate(right_lines):
-        d.text((x2 + lw2 + X(10), y + Y(2) + i * line_h), ln, font=f_item, fill=0)
+        d.text((x2 + side + X(10), ry + i * line_h), ln, font=f_item, fill=0)
 
-    block_h = max(len(left_lines), len(right_lines), 2) * line_h + Y(10)
-    y = y + block_h
+    y = y + block_h + Y(8)
     d.line([M, y, w - M, y], fill=0, width=1)
     y += Y(16)
 
@@ -657,7 +744,7 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
     # ---------- 温度趋势 ----------
     d.text((M, y), "温度趋势", font=F(17), fill=110)
     y += Y(24)
-    chart_h = min(Y(200), h - Y(230) - y)
+    chart_h = min(Y(228), h - Y(230) - y)
     if days and chart_h > Y(80):
         _trend_chart(d, days, centers, y, chart_h, X, Y, F, tw)
         y += chart_h + Y(46)
