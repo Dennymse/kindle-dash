@@ -767,9 +767,9 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
         d.text((cx - tw(hi, F(27)) // 2, y + Y(114)), hi, font=F(27, True), fill=0)
         d.text((cx - tw(lo, F(24)) // 2, y + Y(152)), lo, font=F(24), fill=0)
 
-    y += Y(178)
+    y += Y(186)
     d.line([M, y, w - M, y], fill=205, width=1)   # 收口线，让五列与上下同宽
-    y += Y(16)
+    y += Y(20)
 
     # ---------- 温度趋势 ----------
     d.text((M, y), "温度趋势", font=F(17), fill=110)
@@ -827,8 +827,11 @@ def _trend_chart(d, days, centers, y, h, X, Y, F, tw):
     if hi - lo < 6:
         hi = lo + 6
 
+    top = y + Y(26)          # 顶部留白，保证数值标签不会越过图表上边界
+    bot = y + h
+
     def ty(t):
-        return y + h - int((t - lo) / (hi - lo) * h)
+        return bot - int((t - lo) / (hi - lo) * (bot - top))
 
     x0, x1 = centers[0], centers[-1]
     tt = lo
@@ -851,7 +854,7 @@ def _trend_chart(d, days, centers, y, h, X, Y, F, tw):
     for i, day in enumerate(days):
         hx, hy = hi_pts[i]
         d.ellipse([hx - 5, hy - 5, hx + 5, hy + 5], fill=0)
-        d.text((hx - tw(f"{day['tmax']}°", F(18)) // 2, hy - Y(28)), f"{day['tmax']}°", font=F(18), fill=0)
+        d.text((hx - tw(f"{day['tmax']}°", F(18)) // 2, max(y + Y(2), hy - Y(28))), f"{day['tmax']}°", font=F(18), fill=0)
         lx, ly = lo_pts[i]
         d.ellipse([lx - 4, ly - 4, lx + 4, ly + 4], fill=255, outline=95, width=2)
         d.text((lx - tw(f"{day['tmin']}°", F(16)) // 2, ly + Y(10)), f"{day['tmin']}°", font=F(16), fill=0)
