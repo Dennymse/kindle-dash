@@ -23,7 +23,7 @@ import math
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -622,51 +622,50 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
         return side
 
     # ---------- 顶部 ----------
-    d.text((M, Y(30)), city, font=F(21, True), fill=0)
+    d.text((M, Y(28)), city, font=F(22, True), fill=0)
     stamp = "更新 " + dt.strftime("%H:%M")
-    d.text((w - M - tw(stamp, F(18)), Y(34)), stamp, font=F(18), fill=120)
+    d.text((w - M - tw(stamp, F(18)), Y(32)), stamp, font=F(18), fill=120)
 
-    # 两栏共用三条基线：日期/温度、农历/天气、干支/体感
-    b1, b2, b3 = Y(134), Y(178), Y(212)
+    # 四条基线，左右共用
+    b1, b2, b3, b4 = Y(152), Y(198), Y(232), Y(268)
 
-    # 左：日期
-    ds = f"{dt.month}月{dt.day}日"
-    d.text((M - X(3), b1), ds, font=F(60, True), fill=0, anchor="ls")
-    dw = tw(ds, F(60, True))
-    d.text((M + dw + X(14), b1), WEEK[dt.weekday()], font=F(28), fill=0, anchor="ls")
-    d.text((M, b2), f"农历 {alm.get('lunar', '')} · {alm.get('zodiac', '')}年",
-           font=F(22), fill=0, anchor="ls")
+    # 左：日期（独占一行，放到最大）
+    d.text((M - X(4), b1), f"{dt.month}月{dt.day}日", font=F(78, True), fill=0, anchor="ls")
+
+    # 左：星期 + 农历
+    d.text((M, b2), f"{WEEK[dt.weekday()]} · 农历 {alm.get('lunar', '')} · {alm.get('zodiac', '')}年",
+           font=F(25), fill=0, anchor="ls")
 
     sub = alm.get("ganzhi", "")
     if alm.get("term"):
         sub += f" · 节气 {alm['term']}"
     elif alm.get("next_term"):
         sub += f" · 下一节气 {alm['next_term']} {alm.get('next_term_date', '')}"
-    d.text((M, b3), sub, font=F(18), fill=105, anchor="ls")
+    d.text((M, b3), sub, font=F(19), fill=90, anchor="ls")
 
-    # 左：节假日倒计时
     nh = next_holiday(dt)
     if nh:
         name, hd, days_left = nh
         txt = f"距{name} {days_left} 天" if days_left > 0 else f"今天是{name}"
-        d.text((M, Y(244)), txt, font=F(18, True), fill=0, anchor="ls")
+        d.text((M, b4), txt, font=F(22, True), fill=0, anchor="ls")
 
-    # 右：天气（与左侧同基线）
-    bx = w - M - X(250)
-    draw_weather_icon(d, bx, b1 - Y(60), X(78), weather.get("code", 0), max(2, int(3 * KX)))
-    d.text((bx + X(98), b1), f"{weather.get('temp', '--')}°", font=F(54, True), fill=0, anchor="ls")
-    d.text((bx + X(100), b2), weather.get("text", ""), font=F(22), fill=0, anchor="ls")
-    d.text((bx, b3),
-           f"体感 {weather.get('feels', '--')}° 湿度 {weather.get('humidity', '--')}% 风 {weather.get('wind', '--')}km/h",
-           font=F(16), fill=100, anchor="ls")
+    # 右：天气（图标 + 温度与天气同一行 + 明细一行）
+    bx = w - M - X(272)
+    draw_weather_icon(d, bx, b1 - Y(74), X(96), weather.get("code", 0), max(2, int(3 * KX)))
+    t_txt = f"{weather.get('temp', '--')}°"
+    d.text((bx + X(112), b1), t_txt, font=F(68, True), fill=0, anchor="ls")
+    tw_t = tw(t_txt, F(68, True))
+    d.text((bx + X(112) + tw_t + X(10), b1), weather.get("text", ""), font=F(26), fill=0, anchor="ls")
+    d.text((bx, b2),
+           f"体感 {weather.get('feels', '--')}°  湿度 {weather.get('humidity', '--')}%  风 {weather.get('wind', '--')}km/h",
+           font=F(18), fill=90, anchor="ls")
 
-    # 右：天气提醒
     alerts = weather_alerts(weather)
     if alerts:
-        ay = Y(244)
         label = " · ".join(alerts)
         fw_ = F(15, True)
         tri = X(9)
+        ay = b3
         d.polygon([(bx, ay - Y(12)), (bx + tri, ay - Y(12)), (bx + tri // 2, ay - Y(1))], fill=0)
         tx0 = bx + tri + X(6)
         d.rectangle([bx - X(4), ay - Y(17), tx0 + tw(label, fw_) + X(8), ay + Y(6)],
@@ -674,11 +673,11 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
         d.text((tx0, ay), label, font=fw_, fill=0, anchor="ls")
 
     # ---------- 分栏线 ----------
-    y = Y(268)
+    y = Y(296)
     d.line([M, y, w - M, y], fill=0, width=max(1, int(2 * KX)))
-    y = Y(288)
+    y = Y(316)
 
-    # ---------- 黄历：两栏，每栏最多 2 行；徽章与整块垂直居中 ----------
+    # ---------- 黄历 ----------
     colw = (w - 2 * M - X(30)) // 2
     f_item = F(19)
     line_h = Y(27)
@@ -686,11 +685,23 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
     bb = d.textbbox((0, 0), "宜", font=f_badge)
     side = max(bb[2] - bb[0], bb[3] - bb[1]) + X(14)
 
-    left_lines = wrap2(alm.get("yi", []), f_item, colw - side - X(12), 2)
-    right_lines = wrap2(alm.get("ji", []), f_item, colw - side - X(12), 2)
+    y_alm = get_almanac(dt - timedelta(days=1))
+    prev_yi = set(y_alm.get("yi", []))
+    prev_ji = set(y_alm.get("ji", []))
+
+    def fresh(items, prev):
+        new_items = [x for x in items if x not in prev]
+        old_items = [x for x in items if x in prev]
+        if not new_items and items:
+            k = dt.toordinal() % len(items)
+            items = items[k:] + items[:k]
+        return new_items + old_items
+
+    left_lines = wrap2(fresh(alm.get("yi", []), prev_yi), f_item, colw - side - X(12), 2)
+    right_lines = wrap2(fresh(alm.get("ji", []), prev_ji), f_item, colw - side - X(12), 2)
     rows = max(len(left_lines), len(right_lines), 1)
     block_h = rows * line_h
-    by = y + (block_h - side) // 2          # 两个徽章同一高度
+    by = y + (block_h - side) // 2
     ly = y + (block_h - len(left_lines) * line_h) // 2
     ry = y + (block_h - len(right_lines) * line_h) // 2
 
@@ -715,23 +726,40 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
     y += Y(16)
 
     # ---------- 未来 5 天：五列 ----------
-    d.text((M, y), "未来 5 天", font=F(17), fill=110)
+    d.text((M, y), "未来 5 天", font=F(18, True), fill=0)
     legend = "最高 / 最低"
-    d.text((w - M - tw(legend, F(15)), y), legend, font=F(15), fill=150)
+    d.text((w - M - tw(legend, F(15)), y), legend, font=F(15), fill=60)
     y += Y(32)
 
     days = weather.get("days", [])[1:6]
-    colw = (w - 2 * M) // 5
-    centers = [M + i * colw + colw // 2 for i in range(len(days))]
+    # 两端对齐：首列内容左边缘 = 页边距，末列右边缘 = 页边距
+    # 两端对齐：先量每列内容宽度，再把剩余空间均分成列间距
+    col_w = []
+    for day in days:
+        head = day["label"] + (" " + day["md"] if day.get("md") else "")
+        col_w.append(max(tw(head, F(18)),
+                         tw(f"{day['tmax']}°", F(27, True)),
+                         tw(f"{day['tmin']}°", F(24)),
+                         X(44)))
+    total_w = sum(col_w)
+    gap_ = (w - 2 * M - total_w) / (len(days) - 1) if len(days) > 1 else 0
+    col_left = []
+    acc = M
+    for cw in col_w:
+        col_left.append(int(acc))
+        acc += cw + gap_
+    centers = [int(col_left[i] + col_w[i] / 2) for i in range(len(days))]
     base_y = y
     d.line([M, y, w - M, y], fill=205, width=1)
     y += Y(14)
     for i, day in enumerate(days):
-        cx = M + i * colw + colw // 2
+        cx = centers[i]
         head = day["label"]
         if day.get("md"):
             head += " " + day["md"]
-        d.text((cx - tw(head, F(18)) // 2, y), head, font=F(18), fill=100)
+        lx0 = col_left[i]
+        # 列内统一以列心为中心：星期、图标、天气、温度、折线点共用一条竖轴
+        d.text((cx - tw(head, F(18)) // 2, y), head, font=F(18), fill=0)
         draw_weather_icon(d, cx - X(22), y + Y(30), X(44), day.get("code", 0), max(1, int(2 * KX)))
         d.text((cx - tw(day["text"], F(18)) // 2, y + Y(84)), day["text"], font=F(18), fill=0)
         hi = f"{day['tmax']}°"
@@ -739,7 +767,9 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
         d.text((cx - tw(hi, F(27)) // 2, y + Y(114)), hi, font=F(27, True), fill=0)
         d.text((cx - tw(lo, F(24)) // 2, y + Y(152)), lo, font=F(24), fill=0)
 
-    y += Y(186)
+    y += Y(178)
+    d.line([M, y, w - M, y], fill=205, width=1)   # 收口线，让五列与上下同宽
+    y += Y(16)
 
     # ---------- 温度趋势 ----------
     d.text((M, y), "温度趋势", font=F(17), fill=110)
