@@ -152,12 +152,12 @@ def get_almanac(dt):
 # 天气（Open-Meteo）
 # --------------------------------------------------------------------------
 WMO = {
-    0: "晴", 1: "晴间多云", 2: "多云", 3: "阴", 45: "雾", 48: "雾凇",
-    51: "小毛毛雨", 53: "毛毛雨", 55: "大毛毛雨", 56: "冻毛毛雨", 57: "冻毛毛雨",
+    0: "晴", 1: "多云", 2: "多云", 3: "阴", 45: "雾", 48: "雾",
+    51: "小雨", 53: "小雨", 55: "小雨", 56: "冻雨", 57: "冻雨",
     61: "小雨", 63: "中雨", 65: "大雨", 66: "冻雨", 67: "冻雨",
-    71: "小雪", 73: "中雪", 75: "大雪", 77: "米雪",
-    80: "阵雨", 81: "强阵雨", 82: "暴雨", 85: "阵雪", 86: "强阵雪",
-    95: "雷阵雨", 96: "雷阵雨伴冰雹", 99: "强雷暴伴冰雹",
+    71: "小雪", 73: "中雪", 75: "大雪", 77: "小雪",
+    80: "阵雨", 81: "阵雨", 82: "暴雨", 85: "阵雪", 86: "阵雪",
+    95: "雷阵雨", 96: "雷阵雨", 99: "雷暴",
 }
 WEEK = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
@@ -653,29 +653,43 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
     bx = w - M - X(272)
     draw_weather_icon(d, bx, b1 - Y(74), X(96), weather.get("code", 0), max(2, int(3 * KX)))
     t_txt = f"{weather.get('temp', '--')}°"
-    d.text((bx + X(112), b1), t_txt, font=F(68, True), fill=0, anchor="ls")
-    tw_t = tw(t_txt, F(68, True))
-    d.text((bx + X(112) + tw_t + X(10), b1), weather.get("text", ""), font=F(26), fill=0, anchor="ls")
-    d.text((bx, b2),
+    d.text((bx + X(112), b1), t_txt, font=F(66, True), fill=0, anchor="ls")
+
+    # 天气文案独占一行；空间够，长文案只降字号
+    wtext = weather.get("text", "")
+    avail = w - M - bx
+    for fs in (26, 23, 20, 18):
+        if tw(wtext, F(fs)) <= avail:
+            break
+    else:
+        fs = 18
+        while wtext and tw(wtext + "…", F(fs)) > avail:
+            wtext = wtext[:-1]
+        wtext += "…"
+    d.text((bx, b2), wtext, font=F(fs), fill=0, anchor="ls")
+
+    d.text((bx, b3),
            f"体感 {weather.get('feels', '--')}°  湿度 {weather.get('humidity', '--')}%  风 {weather.get('wind', '--')}km/h",
-           font=F(18), fill=90, anchor="ls")
+           font=F(17), fill=90, anchor="ls")
+
+    if weather.get("days"):
+        t0 = weather["days"][0]
+        d.text((bx, b4), f"今日 {t0['tmin']}° ~ {t0['tmax']}°", font=F(20, True), fill=0, anchor="ls")
 
     alerts = weather_alerts(weather)
     if alerts:
         label = " · ".join(alerts)
         fw_ = F(15, True)
+        lw_ = tw(label, fw_)
+        rx = w - M - lw_ - X(22)
         tri = X(9)
-        ay = b3
-        d.polygon([(bx, ay - Y(12)), (bx + tri, ay - Y(12)), (bx + tri // 2, ay - Y(1))], fill=0)
-        tx0 = bx + tri + X(6)
-        d.rectangle([bx - X(4), ay - Y(17), tx0 + tw(label, fw_) + X(8), ay + Y(6)],
-                    outline=0, width=2)
-        d.text((tx0, ay), label, font=fw_, fill=0, anchor="ls")
+        d.polygon([(rx, b4 - Y(12)), (rx + tri, b4 - Y(12)), (rx + tri // 2, b4 - Y(1))], fill=0)
+        d.text((rx + tri + X(4), b4), label, font=fw_, fill=0, anchor="ls")
 
     # ---------- 分栏线 ----------
-    y = Y(296)
+    y = Y(300)
     d.line([M, y, w - M, y], fill=0, width=max(1, int(2 * KX)))
-    y = Y(316)
+    y = Y(320)
 
     # ---------- 黄历 ----------
     colw = (w - 2 * M - X(30)) // 2
@@ -685,20 +699,14 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
     bb = d.textbbox((0, 0), "宜", font=f_badge)
     side = max(bb[2] - bb[0], bb[3] - bb[1]) + X(14)
 
-    y_alm = get_almanac(dt - timedelta(days=1))
-    prev_yi = set(y_alm.get("yi", []))
-    prev_ji = set(y_alm.get("ji", []))
+    def rotate(items):
+        if not items:
+            return items
+        k = (dt.toordinal() * 5) % len(items)     # 相邻两天错开 5 条
+        return items[k:] + items[:k]
 
-    def fresh(items, prev):
-        new_items = [x for x in items if x not in prev]
-        old_items = [x for x in items if x in prev]
-        if not new_items and items:
-            k = dt.toordinal() % len(items)
-            items = items[k:] + items[:k]
-        return new_items + old_items
-
-    left_lines = wrap2(fresh(alm.get("yi", []), prev_yi), f_item, colw - side - X(12), 2)
-    right_lines = wrap2(fresh(alm.get("ji", []), prev_ji), f_item, colw - side - X(12), 2)
+    left_lines = wrap2(rotate(alm.get("yi", [])), f_item, colw - side - X(12), 2)
+    right_lines = wrap2(rotate(alm.get("ji", [])), f_item, colw - side - X(12), 2)
     rows = max(len(left_lines), len(right_lines), 1)
     block_h = rows * line_h
     by = y + (block_h - side) // 2
