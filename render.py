@@ -203,6 +203,7 @@ def _get_weather_once(lat, lon, timeout=15):
                 "feels": round(cur["apparent_temperature"]),
                 "humidity": round(cur["relative_humidity_2m"]),
                 "wind": round(cur["wind_speed_10m"]),
+                "code": cur["weather_code"],
                 "text": WMO.get(cur["weather_code"], "—"),
                 "days": days, "ts": time.time()}
     except Exception as e:
