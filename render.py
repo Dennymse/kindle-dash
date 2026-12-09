@@ -3,7 +3,7 @@
 """
 Kindle 信息屏渲染器（默认 758x1024，8bit 灰度 PNG，适配 Paperwhite 1/2）
 ================================================
-内容：公历日期 / 星期 / 农历 / 干支 / 节气 / 节日 / 黄历宜忌 / 实时天气 / 未来三天
+内容：公历日期 / 星期 / 农历 / 干支 / 节气 / 节日 / 黄历宜忌 / 实时天气 / 未来五天 / 官方天气预警
 
 用法：
     python render.py                       # 生成 dash.png（758x1024）
@@ -13,6 +13,12 @@ Kindle 信息屏渲染器（默认 758x1024，8bit 灰度 PNG，适配 Paperwhit
     python render.py --serve --port 8099   # 起 HTTP 服务：/dash.png /health
 
 依赖：pip install pillow cnlunar
+
+天气数据：优先和风天气 QWeather（中国气象局数据，中文文案），失败自动回退 Open-Meteo。
+Key 直接写在源码里，改 Key 只需改 QWEATHER_KEY 那一行；也可用环境变量 QWEATHER_KEY 覆盖。
+没有 Key 时自动只用 Open-Meteo。可选环境变量：
+    QWEATHER_HOST   默认 nc3dnbv7gv.re.qweatherapi.com
+    DASH_TZ         版面时区，默认 Asia/Shanghai
 """
 
 import argparse
@@ -23,13 +29,37 @@ import math
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 HERE = Path(__file__).resolve().parent
+
+# --------------------------------------------------------------------------
+# 时区：版面日期/时间/黄历/每日一句一律按北京时间，不跟随运行机器的时区
+# （GitHub Actions 的 runner 是 UTC，直接用 datetime.now() 会早 8 小时）。
+# --------------------------------------------------------------------------
+DASH_TZ = os.environ.get("DASH_TZ", "Asia/Shanghai").strip() or "Asia/Shanghai"
+
+
+def _tz(name=DASH_TZ):
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception:
+        if name in ("Asia/Shanghai", "Asia/Chongqing", "Asia/Harbin", "PRC"):
+            return timezone(timedelta(hours=8))    # 中国无夏令时，固定 +8 即可
+        return timezone.utc
+
+
+CN_TZ = _tz()
+
+
+def now_cn():
+    """北京时间当前时刻（naive 墙上时间，避免 cnlunar 等三方库对 tz-aware 不兼容）。"""
+    return datetime.now(CN_TZ).replace(tzinfo=None)
 
 # 设计基准：600x800。实际画布按 --w/--h 等比放大，所有坐标/字号都乘这个系数。
 BASE_W, BASE_H = 600, 800
@@ -149,8 +179,19 @@ def get_almanac(dt):
 
 
 # --------------------------------------------------------------------------
-# 天气（Open-Meteo）
+# 天气：和风天气 QWeather 为主，Open-Meteo 为备用
 # --------------------------------------------------------------------------
+# 和风天气 Key 直接写在这里，改 Key 只需要改下面这一行。
+# 注意：仓库是公开的，这个 Key 谁都能看到，务必到控制台给凭据设置「API 限制」，
+# 只勾选 天气预报 和 GeoAPI 城市搜索，被滥用的风险会小很多。
+# 也可以用环境变量 QWEATHER_KEY 覆盖（GitHub Actions 用 Secrets 注入即可，代码不用动）。
+QWEATHER_KEY = (os.environ.get("QWEATHER_KEY", "").strip()
+                or "5afb827c4ccb4814ad6c2224794fd567")   # <-- 改这里
+QWEATHER_HOST = os.environ.get(
+    "QWEATHER_HOST", "nc3dnbv7gv.re.qweatherapi.com").strip().rstrip("/")
+if QWEATHER_HOST and not QWEATHER_HOST.startswith("http"):
+    QWEATHER_HOST = "https://" + QWEATHER_HOST
+
 WMO = {
     0: "晴", 1: "多云", 2: "多云", 3: "阴", 45: "雾", 48: "雾",
     51: "小雨", 53: "小雨", 55: "小雨", 56: "冻雨", 57: "冻雨",
@@ -162,18 +203,182 @@ WMO = {
 WEEK = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
 
-def get_weather(lat, lon, timeout=15):
-    last = None
+# 和风天气图标代码 -> WMO 代码。只为复用现有的简笔图标和天气提醒逻辑，
+# 天气文案一律用和风返回的中文原文，比 WMO 的映射更贴近国内习惯。
+QW_ICON_WMO = {
+    100: 0, 150: 0,                                  # 晴
+    101: 1, 151: 1,                                  # 多云
+    102: 2, 103: 2, 152: 2, 153: 2,                  # 少云 / 晴间多云
+    104: 3, 154: 3,                                  # 阴
+    300: 80, 350: 80, 351: 80,                       # 阵雨
+    301: 81,                                         # 强阵雨
+    302: 95, 303: 95, 304: 95,                       # 雷阵雨 / 雷阵雨伴有冰雹
+    305: 61, 309: 61,                                # 小雨 / 毛毛雨
+    306: 63, 314: 63, 315: 63, 399: 63,              # 中雨
+    307: 65, 310: 65, 316: 65,                       # 大雨
+    308: 82, 311: 82, 312: 82, 313: 82, 317: 82, 318: 82,   # 暴雨 / 极端降雨
+    400: 71, 407: 71, 408: 71,                       # 小雪 / 阵雪
+    401: 73, 409: 73,                                # 中雪
+    402: 75, 403: 75, 410: 75,                       # 大雪 / 暴雪
+    404: 66, 405: 66, 406: 66, 456: 66, 457: 66,     # 雨夹雪 / 阵雨夹雪
+    500: 45, 501: 45, 509: 45, 510: 45, 514: 45, 515: 45,   # 雾
+    502: 45, 511: 45, 512: 45, 513: 45,              # 霾
+    503: 45, 504: 45, 507: 45, 508: 45,              # 扬沙 / 浮尘 / 沙尘暴
+    900: 0, 901: 3,                                  # 热 / 冷
+}
+
+
+def qw_icon_to_wmo(icon, default=3):
+    try:
+        return QW_ICON_WMO.get(int(str(icon).strip()), default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _num(v, default=0):
+    """和风接口返回的是字符串，统一转成整数。"""
+    try:
+        return round(float(v))
+    except (TypeError, ValueError):
+        return default
+
+
+def _qw_get(path, params, timeout=15):
+    """调用和风天气接口：key 走请求头（不进 URL），兼容 gzip，code 非 200 直接抛错。"""
+    if not QWEATHER_KEY:
+        raise RuntimeError("QWEATHER_KEY not configured")
+    url = f"{QWEATHER_HOST}{path}?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "kindle-dash/1.0",
+        "Accept-Encoding": "gzip",
+        "X-QW-Api-Key": QWEATHER_KEY,      # 比 ?key= 更不容易被日志/代理记录
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+    if raw[:2] == b"\x1f\x8b":              # 和风可能返回 gzip 压缩内容
+        import gzip
+        raw = gzip.decompress(raw)
+    data = json.loads(raw.decode("utf-8"))
+    code = data.get("code")                # v7 接口有 code；v1 接口（预警）没有，按成功处理
+    if code is not None and str(code) != "200":
+        raise RuntimeError(f"qweather code={code}")
+    return data
+
+
+_QW_LOC = {}
+
+
+def _qw_location(city, lat, lon, timeout=10):
+    """城市名优先查 Location_ID（中文地名比经纬度更贴合行政区），失败退回经纬度。
+    返回 (location, lat, lon)：后两个用查到的城市坐标，供预警接口使用。"""
+    name = (city or "").strip()
+    if name in _QW_LOC:
+        return _QW_LOC[name]
+    loc, glat, glon = f"{lon:.2f},{lat:.2f}", lat, lon
+    if name:
+        try:
+            data = _qw_get("/geo/v2/city/lookup",
+                           {"location": name, "number": 1}, timeout)
+            items = data.get("location") or []
+            if items and items[0].get("id"):
+                loc = str(items[0]["id"])
+                try:
+                    glat = float(items[0].get("lat"))
+                    glon = float(items[0].get("lon"))
+                except (TypeError, ValueError):
+                    pass
+        except Exception as e:
+            print("[weather] qweather geo failed:", str(e)[:60])
+    _QW_LOC[name] = (loc, glat, glon)
+    return _QW_LOC[name]
+
+
+def _get_weather_qweather(lat, lon, city="", timeout=15):
+    """和风天气实时 + 逐日预报，输出结构与 Open-Meteo 完全一致。"""
+    loc, wlat, wlon = _qw_location(city, lat, lon, timeout)
+    now = _qw_get("/v7/weather/now", {"location": loc}, timeout).get("now") or {}
+    if not now.get("temp"):
+        raise RuntimeError("qweather now empty")
+
+    daily, err = None, None
+    for path in ("/v7/weather/7d", "/v7/weather/3d"):   # 免费版优先 7 天，不行退 3 天
+        try:
+            daily = _qw_get(path, {"location": loc}, timeout).get("daily") or []
+            if daily:
+                break
+        except Exception as e:
+            err, daily = e, None
+    if not daily:
+        raise RuntimeError(f"qweather daily failed: {err}")
+
+    days = []
+    for i, d_ in enumerate(daily[:6]):
+        try:
+            day = datetime.strptime(d_.get("fxDate", ""), "%Y-%m-%d")
+        except (TypeError, ValueError):
+            continue
+        days.append({
+            "label": "今天" if i == 0 else ("明天" if i == 1 else ("后天" if i == 2 else WEEK[day.weekday()])),
+            "md": f"{day.month}/{day.day}",
+            "code": qw_icon_to_wmo(d_.get("iconDay")),
+            "text": (d_.get("textDay") or "").strip() or "—",
+            "tmin": _num(d_.get("tempMin")),
+            "tmax": _num(d_.get("tempMax")),
+        })
+    if not days:
+        raise RuntimeError("qweather daily empty")
+
+    # 官方预警（新接口 v1，按经纬度查；失败不影响天气本身）
+    warnings = []
+    try:
+        raw = _qw_get(f"/weatheralert/v1/current/{wlat:.2f}/{wlon:.2f}", {}, timeout)
+        warnings = raw.get("alerts") or []
+    except Exception as e:
+        print("[weather] qweather warning failed:", str(e)[:60])
+
+    return {"ok": True, "source": "qweather",
+            "temp": _num(now.get("temp")),
+            "feels": _num(now.get("feelsLike")),
+            "humidity": _num(now.get("humidity")),
+            "wind": _num(now.get("windSpeed")),
+            "code": qw_icon_to_wmo(now.get("icon")),
+            "text": (now.get("text") or "").strip() or "—",
+            "days": days, "warnings": warnings, "ts": time.time()}
+
+
+def get_weather(lat, lon, city="", timeout=15):
+    """先试和风天气，连续失败再退回 Open-Meteo；返回里带 source 标明实际来源。"""
+    errs = []
+    if not QWEATHER_KEY:
+        print("[weather] 未配置 QWEATHER_KEY，直接使用 Open-Meteo"
+              "（设置环境变量 QWEATHER_KEY 或同目录 qweather.key 可启用和风）")
+    else:
+        for attempt in range(2):
+            try:
+                w = _get_weather_qweather(lat, lon, city, timeout)
+                print(f"[weather] qweather ok: {w['text']} {w['temp']}°")
+                return w
+            except Exception as e:
+                errs.append("qweather:" + str(e)[:50])
+                print("[weather] qweather failed:", str(e)[:60])
+                if attempt == 0:
+                    time.sleep(1.5)
+
     for attempt in range(3):
-        r = _get_weather_once(lat, lon, timeout)
-        if r.get("ok"):
-            return r
-        last = r
+        w = _get_weather_openmeteo(lat, lon, timeout)
+        if w.get("ok"):
+            w["source"] = "openmeteo"
+            print(f"[weather] fallback open-meteo: {w['text']} {w['temp']}°")
+            return w
+        errs.append("open-meteo:" + str(w.get("error", ""))[:50])
         time.sleep(2 + attempt * 3)
-    return last
+
+    print("[weather] all sources failed:", "; ".join(errs)[:160])
+    return {"ok": False, "source": "none", "error": "; ".join(errs)[:120],
+            "days": [], "ts": time.time()}
 
 
-def _get_weather_once(lat, lon, timeout=15):
+def _get_weather_openmeteo(lat, lon, timeout=15):
     q = {
         "latitude": f"{lat:.4f}",
         "longitude": f"{lon:.4f}",
@@ -199,7 +404,8 @@ def _get_weather_once(lat, lon, timeout=15):
                 "tmin": round(daily["temperature_2m_min"][i]),
                 "tmax": round(daily["temperature_2m_max"][i]),
             })
-        return {"ok": True, "temp": round(cur["temperature_2m"]),
+        return {"ok": True, "source": "openmeteo",
+                "temp": round(cur["temperature_2m"]),
                 "feels": round(cur["apparent_temperature"]),
                 "humidity": round(cur["relative_humidity_2m"]),
                 "wind": round(cur["wind_speed_10m"]),
@@ -213,11 +419,11 @@ def _get_weather_once(lat, lon, timeout=15):
 _W_CACHE = {"data": None, "ts": 0}
 
 
-def weather_cached(lat, lon, ttl=900):
+def weather_cached(lat, lon, city="", ttl=900):
     now = time.time()
     if _W_CACHE["data"] and now - _W_CACHE["ts"] < ttl:
         return _W_CACHE["data"]
-    w = get_weather(lat, lon)
+    w = get_weather(lat, lon, city)
     if w["ok"] or not _W_CACHE["data"]:
         _W_CACHE["data"] = w
         _W_CACHE["ts"] = now
@@ -543,27 +749,34 @@ def next_holiday(dt):
     return None
 
 
-def weather_alerts(w):
-    """从天气数据推导提醒（非官方预警）。"""
-    out = []
-    code = int(w.get("code", 0) or 0)
-    wind = float(w.get("wind", 0) or 0)
-    days = w.get("days") or []
-    tmax = days[0]["tmax"] if days else None
-    tmin = days[0]["tmin"] if days else None
+WARN_LEVEL_CN = {
+    "blue": "蓝色", "yellow": "黄色", "orange": "橙色", "red": "红色",
+    "amber": "橙色", "purple": "紫色", "green": "绿色",
+    "white": "白色", "gray": "灰色", "black": "黑色",
+}
+WARN_SEVERITY_CN = {"minor": "蓝色", "moderate": "黄色",
+                    "severe": "橙色", "extreme": "红色", "unknown": ""}
+WARN_SEVERITY_RANK = {"extreme": 4, "severe": 3, "moderate": 2, "minor": 1, "unknown": 0}
 
-    if code in (95, 96, 99):
-        out.append("雷暴")
-    if code in (65, 82):
-        out.append("暴雨")
-    if code in (75, 86):
-        out.append("大雪")
-    if wind >= 40:
-        out.append("大风")
-    if tmax is not None and tmax >= 35:
-        out.append("高温")
-    if tmin is not None and tmin <= -10:
-        out.append("严寒")
+
+def weather_alerts(w):
+    """和风天气官方预警（来源：国家预警信息发布中心）。同一事件只留最严重的一条。"""
+    alerts = w.get("warnings") or []
+    if not alerts:
+        return []
+    alerts = sorted(alerts,
+                    key=lambda a: -WARN_SEVERITY_RANK.get(a.get("severity") or "unknown", 0))
+    seen, out = set(), []
+    for a in alerts:
+        name = ((a.get("eventType") or {}).get("name") or "天气").strip()
+        if name in seen:                     # 市/区两级气象台常重复发布同一条预警
+            continue
+        seen.add(name)
+        color = ((a.get("color") or {}).get("code") or "").lower()
+        level = WARN_LEVEL_CN.get(color) or WARN_SEVERITY_CN.get(a.get("severity") or "unknown", "")
+        out.append(f"{name}{level}预警")
+        if len(out) >= 2:
+            break
     return out
 
 
@@ -679,13 +892,23 @@ def render(dt, city, weather, alm, out_path, w=W, h=H):
 
     alerts = weather_alerts(weather)
     if alerts:
-        label = " · ".join(alerts)
-        fw_ = F(15, True)
-        lw_ = tw(label, fw_)
-        rx = w - M - lw_ - X(22)
         tri = X(9)
-        d.polygon([(rx, b4 - Y(12)), (rx + tri, b4 - Y(12)), (rx + tri // 2, b4 - Y(1))], fill=0)
-        d.text((rx + tri + X(4), b4), label, font=fw_, fill=0, anchor="ls")
+        avail = w - M - bx - tri - X(8)
+        label = " · ".join(alerts)
+        for fs in (15, 14, 13, 12):
+            fw_ = F(fs, True)
+            if tw(label, fw_) <= avail:
+                break
+        else:
+            fw_ = F(12, True)
+            while label and tw(label + "…", fw_) > avail:
+                label = label[:-1]
+            label += "…"
+        ay = b4 + Y(22)                      # 放在「今日温度」下一行，仍在分栏线之上
+        lx = w - M - tw(label, fw_)
+        d.polygon([(lx - tri - X(4), ay - Y(11)), (lx - X(4), ay - Y(11)),
+                   (lx - tri // 2 - X(4), ay - Y(1))], fill=0)
+        d.text((lx, ay), label, font=fw_, fill=0, anchor="ls")
 
     # ---------- 分栏线 ----------
     y = Y(300)
@@ -928,9 +1151,9 @@ def serve(args):
     def get_png():
         with lock:
             if time.time() - state["ts"] > args.refresh:
-                dt = datetime.now()
+                dt = now_cn()
                 weather, alm = (mock_data(dt) if args.mock
-                                else (weather_cached(args.lat, args.lon), get_almanac(dt)))
+                                else (weather_cached(args.lat, args.lon, args.city), get_almanac(dt)))
                 tmp = HERE / ".dash.tmp.png"
                 render(dt, args.city, weather, alm, tmp, args.w, args.h)
                 state["png"] = tmp.read_bytes()
@@ -961,13 +1184,14 @@ def main():
         serve(args)
         return
 
-    dt = datetime.now()
+    dt = now_cn()
     if args.mock:
         weather, alm = mock_data(dt)
     else:
-        weather, alm = weather_cached(args.lat, args.lon), get_almanac(dt)
+        weather, alm = weather_cached(args.lat, args.lon, args.city), get_almanac(dt)
     p = render(dt, args.city, weather, alm, args.out, args.w, args.h)
     print("wrote", p, f"{Path(p).stat().st_size} bytes", f"{args.w}x{args.h}")
+    print("[weather] source:", weather.get("source", "mock"))
 
 
 if __name__ == "__main__":
