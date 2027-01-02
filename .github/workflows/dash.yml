@@ -1,0 +1,60 @@
+name: render-dash
+
+# 每 15 分钟渲染一次；（GitHub 可能延迟几分钟，正常）
+on:
+  schedule:
+    - cron: "8,23,38,53 * * * *"    # 原来是 */30
+  workflow_dispatch:
+
+concurrency:
+  group: render-dash
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Shanghai          # 不设的话 runner 是 UTC，日期会错 8 小时
+      PYTHONHASHSEED: "0"        # 固定 set 顺序，黄历宜忌不乱跳 DASH_ART: "1"        打开每日一句右侧的小插画；删掉这行就是关闭
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装中文字体
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+      - name: 安装依赖
+        run: pip install -r requirements.txt
+      - name: 渲染面板图
+        run: |
+          python render.py --city 上海 --lat 31.2304 --lon 121.4737 --out dash.png
+          python - <<'PY'
+          from PIL import Image
+          im = Image.open("dash.png")
+          print("size =", im.size, "mode =", im.mode)
+          assert im.mode == "L", im.mode
+          assert im.size == (758, 1024), im.size
+          PY
+      - name: 保存当天句子缓存（让“每日一句”整天不变）
+        run: |
+          if [ -f cache/quote.json ]; then
+            git add -f cache/quote.json
+            if ! git diff --cached --quiet; then
+              git -c user.name="kindle-dash-bot" \
+                  -c user.email="actions@users.noreply.github.com" \
+                  commit -m "quote: $(date -u +%F)"
+              git push
+            fi
+          fi
+      - name: 发布图片到 img 分支
+        run: |
+          set -e
+          git config user.name  "kindle-dash-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout --orphan img-new
+          git add -f dash.png
+          git commit -m "dash: $(date -u +%FT%TZ)"
+          git push -f origin img-new:img
